@@ -64,19 +64,26 @@ function assessModelHealth(messages, modelId, { need = 2, stallMs = 60000, now =
   const name = rest.join('/');
   let errors = 0;
   let reason = '';
+  let parentID = null;
   for (const m of messages || []) {
     if (!m || m.role !== 'assistant' || m.providerID !== provider || m.modelID !== name) continue;
     if (m.error && m.error.name === 'MessageAbortedError') continue;
     const created = m.time && m.time.created;
     if (!m.error && created && !m.time.completed && m._parts === 0 && now - created >= stallMs) {
-      return { failing: true, stalled: true, reason: `no response for ${Math.round((now - created) / 1000)}s` };
+      return { failing: true, stalled: true, reason: `no response for ${Math.round((now - created) / 1000)}s`, parentID: m.parentID || null };
     }
     if (!m.error) break;
     errors += 1;
-    if (!reason) reason = [m.error.name, m.error.data && m.error.data.message].filter(Boolean).join(': ');
+    if (!reason) { reason = [m.error.name, m.error.data && m.error.data.message].filter(Boolean).join(': '); parentID = m.parentID || null; }
     if (errors >= need) break;
   }
-  return { failing: errors >= need, stalled: false, reason };
+  return { failing: errors >= need, stalled: false, reason, parentID };
 }
 
-module.exports = { parseVerboseModels, isFree, rankFreeModels, pickFreeModel, assessModelHealth };
+// The free tier is throttled as a whole, so hopping through every free model one by one only wastes minutes.
+// True when `max` or more switches already happened within `windowMs` (log = timestamps in ms).
+function tooManySwitches(log, now = Date.now(), max = 1, windowMs = 15 * 60 * 1000) {
+  return (log || []).filter((t) => now - t < windowMs).length >= max;
+}
+
+module.exports = { parseVerboseModels, isFree, rankFreeModels, pickFreeModel, assessModelHealth, tooManySwitches };

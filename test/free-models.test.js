@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseVerboseModels, rankFreeModels, pickFreeModel, assessModelHealth } = require('../free-models');
+const { parseVerboseModels, rankFreeModels, pickFreeModel, assessModelHealth, tooManySwitches } = require('../free-models');
 
 function entry(id, { input = 0, output = 0, context = 200000, toolcall = true, status = 'active', released = '2026-01-01' } = {}) {
   const body = {
@@ -93,4 +93,22 @@ test('a request with no response at all for a minute is a stall, even without an
   assert.equal(assessModelHealth([stalled(10000)], 'opencode/new-free', { now }).failing, false);
   assert.equal(assessModelHealth([stalled(120000, { _parts: 2 })], 'opencode/new-free', { now }).failing, false);
   assert.equal(assessModelHealth([stalled(120000, { time: { created: now - 120000, completed: now - 1000 } })], 'opencode/new-free', { now }).failing, false);
+});
+
+test('the failing message reports which prompt it was answering', () => {
+  const now = 1_000_000;
+  const stalled = msg(null, { parentID: 'msg_user1', time: { created: now - 90000 }, _parts: 0 });
+  assert.equal(assessModelHealth([stalled], 'opencode/new-free', { now }).parentID, 'msg_user1');
+  const h = assessModelHealth([msg(api, { parentID: 'msg_b' }), msg(api, { parentID: 'msg_a' })], 'opencode/new-free');
+  assert.equal(h.failing, true);
+  assert.equal(h.parentID, 'msg_b');
+});
+
+test('automatic switching stops after a recent switch, and resumes once it is old enough', () => {
+  const now = 10_000_000;
+  assert.equal(tooManySwitches([], now), false);
+  assert.equal(tooManySwitches(undefined, now), false);
+  assert.equal(tooManySwitches([now - 60_000], now), true);
+  assert.equal(tooManySwitches([now - 16 * 60_000], now), false);
+  assert.equal(tooManySwitches([now - 60_000], now, 2), false);
 });
