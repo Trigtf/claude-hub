@@ -33,6 +33,7 @@
       "preload.js",
       "renderer.js",
       "i18n.js",
+      "free-models.js",
       "index.html",
       "styles.css",
       "package.json",

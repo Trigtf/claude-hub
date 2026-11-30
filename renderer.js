@@ -227,9 +227,14 @@ function renderTabs() {
     const tab = el('div', 'tab');
     if (s.key === activeKey) tab.classList.add('active');
     if (!s.alive) tab.classList.add('dead');
-    tab.title = s.project.path;
+    tab.title = s.autoModel ? `${s.project.path}\n${t('Auto model: {model}', { model: s.autoModel })}` : s.project.path;
     tab.appendChild(el('span', 'dot'));
     tab.appendChild(el('span', null, s.project.name));
+    if (s.autoModel) {
+      const auto = el('span', 'autobadge', 'auto');
+      auto.title = t('Auto model: {model}', { model: s.autoModel });
+      tab.appendChild(auto);
+    }
     if (s.newFiles) {
       const badge = el('span', 'newbadge', String(s.newFiles));
       badge.title = t('New files from agent');
@@ -835,6 +840,8 @@ async function startPty(s) {
     s.term.write(`\r\n\x1b[31m${t('Failed to start: {error}', { error: res.error })}\x1b[0m\r\n`);
     return;
   }
+  s.autoModel = res.model || null;
+  if (res.autoError) s.term.write(`\r\n\x1b[33m[${t('Auto model: no free model found ({error}) - using the default model', { error: res.autoError })}]\x1b[0m\r\n`);
   s.alive = true;
   renderTabs();
 }
@@ -1438,6 +1445,7 @@ const OC_MODE_LABELS = {
 const oc = {
   path: $('#oc-path'), model: $('#oc-model'), mode: $('#oc-mode'),
   note: $('#oc-model-note'), list: $('#oc-model-list'),
+  auto: $('#oc-auto'), autoRow: $('#oc-auto-row'), autoNote: $('#oc-auto-note'), autoRefresh: $('#oc-auto-refresh'),
   key: $('#oc-deepseek-key'), keyNote: $('#oc-deepseek-note'),
   savedModel: '', currentModel: '', dirty: false,
 };
@@ -1457,8 +1465,30 @@ oc.key.addEventListener('input', () => {
     : t('Leave empty and save to disconnect DeepSeek.');
 });
 
+async function showFreeModels(refresh) {
+  oc.autoNote.textContent = t('Checking free models...');
+  oc.autoRefresh.disabled = true;
+  const r = await window.hub.opencodeFreeModels(refresh).catch((err) => ({ ok: false, error: err.message }));
+  oc.autoRefresh.disabled = false;
+  if (oc.auto.value !== 'auto') return;
+  oc.autoNote.textContent = r.model
+    ? t('{count} free models available. Next tab will use: {model}. Free models may log your prompts - check the provider terms.', { count: r.count, model: r.model })
+    : t('Could not find a free model: {error} opencode will use its default model.', { error: r.error || '' });
+}
+
+function applyOcAuto(load) {
+  const auto = oc.auto.value === 'auto';
+  oc.autoRow.hidden = !auto;
+  oc.model.disabled = auto;
+  if (auto && load) showFreeModels(false);
+}
+oc.auto.addEventListener('change', () => applyOcAuto(true));
+oc.autoRefresh.addEventListener('click', () => showFreeModels(true));
+
 function fillOpencode(st) {
   oc.path.textContent = st.path;
+  oc.auto.value = st.auto ? 'auto' : 'manual';
+  applyOcAuto(true);
   oc.savedModel = st.model || '';
   oc.currentModel = st.currentModel || '';
   oc.dirty = false;
@@ -1489,7 +1519,7 @@ function fillOpencode(st) {
 }
 
 function collectOpencode() {
-  return { model: oc.dirty ? oc.model.value : oc.savedModel, permMode: oc.mode.value, deepseekKey: oc.key.value };
+  return { model: oc.dirty ? oc.model.value : oc.savedModel, permMode: oc.mode.value, deepseekKey: oc.key.value, auto: oc.auto.value === 'auto' };
 }
 
 function showSettingsTab(name) {

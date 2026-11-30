@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('hub', {
   claudeSet: (patch) => ipcRenderer.invoke('claude:set', patch),
   opencodeGet: () => ipcRenderer.invoke('opencode:get'),
   opencodeSet: (patch) => ipcRenderer.invoke('opencode:set', patch),
+  opencodeFreeModels: (refresh) => ipcRenderer.invoke('opencode:freeModels', refresh),
   mcpList: (cwd) => ipcRenderer.invoke('mcp:list', cwd),
   mcpCheck: (cwd) => ipcRenderer.invoke('mcp:check', cwd),
   mcpAdd: (opts) => ipcRenderer.invoke('mcp:add', opts),

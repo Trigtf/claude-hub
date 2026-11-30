@@ -130,6 +130,45 @@ function findOpencode() {
   return candidates.find((c) => c && fs.existsSync(c)) || null;
 }
 
+// --- Auto (free models) for opencode ---------------------------------------------------------------
+const { parseVerboseModels, rankFreeModels } = require('./free-models');
+const FREE_MODELS_TTL = 6 * 60 * 60 * 1000;
+let freeModelsCache = null; // { at, models }
+
+function runOpencode(args) {
+  return new Promise((resolve, reject) => {
+    const exe = findOpencode();
+    const [file, fileArgs] = exe ? [exe, args] : ['cmd.exe', ['/c', 'opencode', ...args]];
+    execFile(file, fileArgs, { windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024 }, (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+  });
+}
+
+async function loadFreeModels(refresh) {
+  if (!refresh && freeModelsCache && Date.now() - freeModelsCache.at < FREE_MODELS_TTL) return freeModelsCache;
+  const out = await runOpencode(['models', '--verbose', ...(refresh ? ['--refresh'] : [])]);
+  const models = parseVerboseModels(out);
+  if (!models.length) throw new Error('opencode returned no models.');
+  freeModelsCache = { at: Date.now(), models };
+  return freeModelsCache;
+}
+
+// Re-reads the (cached) catalog every time, so a model that stops being free is dropped at the next tab open.
+async function resolveAutoModel(refresh) {
+  try {
+    const { at, models } = await loadFreeModels(refresh);
+    const ranked = rankFreeModels(models);
+    return {
+      ok: true,
+      model: ranked.length ? ranked[0].id : null,
+      count: ranked.length,
+      checkedAt: at,
+      ...(ranked.length ? {} : { error: 'No free models are available right now.' }),
+    };
+  } catch (err) {
+    return { ok: false, model: null, count: 0, error: err.message };
+  }
+}
+
 const WINDOW_STATE_FILE = path.join(path.dirname(CONFIG_FILE), 'window-state.json');
 const trackWindowState = () => !process.argv.includes('--selftest');
 
@@ -735,9 +774,9 @@ Object.assign(EL_MAIN, {
 const tr = (lang, en) => (lang === 'el' && EL_MAIN[en]) || en;
 const tf = (lang, en, vars = {}) => tr(lang, en).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 
-function spawnPty(id, kind, cwd, resume, cols, rows, lang, agent = 'claude') {
+function spawnPty(id, kind, cwd, resume, cols, rows, lang, agent = 'claude', model = null) {
   const exe = agent === 'opencode' ? findOpencode() : findClaude();
-  const args = resume ? ['--continue'] : [];
+  const args = [...(resume ? ['--continue'] : []), ...(model ? ['--model', model] : [])];
   let file = exe || 'cmd.exe';
   let fileArgs = exe ? args : ['/c', agent === 'opencode' ? 'opencode' : 'claude', ...args];
   if (kind === 'auth') {
@@ -768,7 +807,7 @@ function spawnPty(id, kind, cwd, resume, cols, rows, lang, agent = 'claude') {
     if (current && kind !== 'auth' && resume && e.exitCode !== 0 && (noConversation || Date.now() - startedAt < 5000)) {
       ptys.delete(id);
       if (win) win.webContents.send('pty:data', id, `\r\n\x1b[33m[${tr(lang, 'No previous session - starting a new one')}]\x1b[0m\r\n`);
-      try { spawnPty(id, kind, cwd, false, p.cols, p.rows, lang, agent); return; } catch { /* report the exit below */ }
+      try { spawnPty(id, kind, cwd, false, p.cols, p.rows, lang, agent, model); return; } catch { /* report the exit below */ }
     }
     if (current) { ptys.delete(id); stopWatch(id); }
     if (win) win.webContents.send('pty:exit', id, e.exitCode);
@@ -779,7 +818,7 @@ function onPath(cmd) {
   try { execFileSync('where', [cmd], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; }
 }
 
-ipcMain.handle('pty:spawn', (_e, { id, kind, cwd, resume, cols, rows, lang, agent: rawAgent }) => {
+ipcMain.handle('pty:spawn', async (_e, { id, kind, cwd, resume, cols, rows, lang, agent: rawAgent }) => {
   if (ptys.has(id)) return { ok: true };
   const agent = rawAgent === 'opencode' ? 'opencode' : 'claude';
   if (kind === 'auth' && !process.env.HUB_AUTH_DRYRUN && !onPath('gcloud')) {
@@ -796,9 +835,17 @@ ipcMain.handle('pty:spawn', (_e, { id, kind, cwd, resume, cols, rows, lang, agen
       };
     }
   }
+  let model = null;
+  let autoError;
+  if (agent === 'opencode' && kind !== 'auth' && readConfig().opencodeAuto === true) {
+    const r = await resolveAutoModel(false);
+    model = r.model;
+    if (!model) autoError = r.error; // fall back to opencode's own default model
+    if (ptys.has(id)) return { ok: true }; // another request won the race while we were waiting
+  }
   try {
-    spawnPty(id, kind, cwd, resume, cols, rows, lang, agent);
-    return { ok: true };
+    spawnPty(id, kind, cwd, resume, cols, rows, lang, agent, model);
+    return { ok: true, model, autoError };
   } catch (err) {
     return { ok: false, error: err.message };
   }
@@ -1261,6 +1308,8 @@ function classifyOpencodePermission(perm) {
   return 'custom';
 }
 
+ipcMain.handle('opencode:freeModels', (_e, refresh) => resolveAutoModel(Boolean(refresh)));
+
 ipcMain.handle('opencode:get', () => {
   const file = opencodeConfigFile();
   const r = readOpencodeConfig(file);
@@ -1274,6 +1323,7 @@ ipcMain.handle('opencode:get', () => {
     model: typeof s.model === 'string' ? s.model : '',
     currentModel: readOpencodeCurrentModel(),
     permMode: classifyOpencodePermission(s.permission),
+    auto: readConfig().opencodeAuto === true,
     deepseekKey: deepseek && typeof deepseek.key === 'string' ? deepseek.key : '',
   };
 });
@@ -1285,7 +1335,7 @@ ipcMain.handle('opencode:set', (_e, patch) => {
     if (!r.ok) throw new Error(`opencode config is not valid JSON: ${r.error}`);
     let s = r.data || {};
     const model = String(patch.model || '').trim();
-    if (!r.exists && patch.permMode === 'default' && !model && patch.deepseekKey === undefined) return { ok: true };
+    if (!r.exists && patch.permMode === 'default' && !model && patch.deepseekKey === undefined && patch.auto === undefined) return { ok: true };
     switch (patch.permMode) {
       case 'default': delete s.permission; break;
       case 'allow': s.permission = 'allow'; break;
@@ -1307,7 +1357,14 @@ ipcMain.handle('opencode:set', (_e, patch) => {
       else delete authData.deepseek;
     }
 
+    const hubCfg = patch.auto !== undefined ? readConfigStrict() : null;
+    if (hubCfg && !hubCfg.ok) throw new Error(hubCfg.error);
+
     if (patch.dryRun) return { ok: true };
+    if (hubCfg) {
+      if (patch.auto) hubCfg.cfg.opencodeAuto = true; else delete hubCfg.cfg.opencodeAuto;
+      writeConfig(hubCfg.cfg);
+    }
     if (r.exists) fs.copyFileSync(file, `${file}.hub-backup`);
     writeJsonAtomic(file, s);
     if (patch.deepseekKey !== undefined) {

@@ -161,6 +161,15 @@
 
       <div class="spane" data-pane="opencode" hidden>
         <div class="hint"><span>Edits</span> <code id="oc-path"></code><span>.</span> <span>Applies to new opencode sessions (tabs that are already open are not affected).</span></div>
+        <label for="oc-auto">Model selection</label>
+        <select id="oc-auto">
+          <option value="manual">Manual</option>
+          <option value="auto">Auto (free models)</option>
+        </select>
+        <div id="oc-auto-row" hidden>
+          <div class="hint" id="oc-auto-note"></div>
+          <button type="button" id="oc-auto-refresh">Refresh list</button>
+        </div>
         <label for="oc-model">Model</label>
         <input id="oc-model" type="text" list="oc-model-list" autocomplete="off" spellcheck="false" placeholder="empty = opencode default">
         <datalist id="oc-model-list">

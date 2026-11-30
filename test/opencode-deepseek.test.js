@@ -144,3 +144,22 @@ test('saves create backups of the config and auth files', () => {
   assert.equal(fs.existsSync(`${configFile}.hub-backup`), true);
   assert.equal(fs.existsSync(`${authFile}.hub-backup`), true);
 });
+
+test('auto (free models) is off by default, persists when set, and can be turned off again', () => {
+  assert.equal(get().auto, false);
+  assert.deepEqual(set({ model: '', permMode: 'default', auto: true }), { ok: true });
+  assert.equal(get().auto, true);
+  const cfg = readJson(path.join(tmpHome, '.claude', 'project-launcher', 'config.json'));
+  assert.equal(cfg.opencodeAuto, true);
+  assert.deepEqual(set({ model: '', permMode: 'default', auto: false }), { ok: true });
+  assert.equal(get().auto, false);
+  assert.equal('opencodeAuto' in readJson(path.join(tmpHome, '.claude', 'project-launcher', 'config.json')), false);
+});
+
+test('dryRun does not save the auto setting, and omitting it leaves it alone', () => {
+  set({ model: '', permMode: 'default', auto: true });
+  set({ model: '', permMode: 'default', auto: false, dryRun: true });
+  assert.equal(get().auto, true);
+  set({ model: 'deepseek/deepseek-flash', permMode: 'default' });
+  assert.equal(get().auto, true);
+});

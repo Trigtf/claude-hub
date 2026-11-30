@@ -208,3 +208,4 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 2
 button.addrow, button.addroot { align-self: flex-start; padding: 3px 10px; }
 .rootrow { display: grid; grid-template-columns: 1fr auto auto; gap: 4px; }
 .rootrow input { padding: 6px 8px !important; }
+.autobadge { margin-left: 6px; padding: 0 6px; border: 1px solid var(--line); border-radius: 8px; color: var(--dim); font-size: 10px; line-height: 15px; }
