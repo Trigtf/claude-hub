@@ -82,3 +82,15 @@ test('user aborts and other models are ignored', () => {
   assert.equal(assessModelHealth([{ role: 'user' }, msg(api), { role: 'user' }, msg(api)], 'opencode/new-free').failing, true);
   assert.equal(assessModelHealth([], 'opencode/new-free').failing, false);
 });
+
+test('a request with no response at all for a minute is a stall, even without an error', () => {
+  const now = 1_000_000;
+  const stalled = (age, over = {}) => msg(null, { time: { created: now - age }, _parts: 0, ...over });
+  const h = assessModelHealth([stalled(120000)], 'opencode/new-free', { now });
+  assert.equal(h.failing, true);
+  assert.equal(h.stalled, true);
+  assert.equal(h.reason, 'no response for 120s');
+  assert.equal(assessModelHealth([stalled(10000)], 'opencode/new-free', { now }).failing, false);
+  assert.equal(assessModelHealth([stalled(120000, { _parts: 2 })], 'opencode/new-free', { now }).failing, false);
+  assert.equal(assessModelHealth([stalled(120000, { time: { created: now - 120000, completed: now - 1000 } })], 'opencode/new-free', { now }).failing, false);
+});

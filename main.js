@@ -839,8 +839,8 @@ function readOpencodeMessages(cwd, since) {
     const ids = db.prepare('select id, directory from session where time_updated >= ?').all(since)
       .filter((r) => r.directory && normKey(r.directory) === key).map((r) => r.id);
     if (!ids.length) return [];
-    const rows = db.prepare(`select data from message where time_created >= ? and session_id in (${ids.map(() => '?').join(',')}) order by time_created desc limit 12`).all(since, ...ids);
-    return rows.map((r) => { try { return JSON.parse(r.data); } catch { return null; } }).filter(Boolean);
+    const rows = db.prepare(`select m.data as data, (select count(*) from part p where p.message_id = m.id) as parts from message m where m.time_created >= ? and m.session_id in (${ids.map(() => '?').join(',')}) order by m.time_created desc limit 12`).all(since, ...ids);
+    return rows.map((r) => { try { return { ...JSON.parse(r.data), _parts: Number(r.parts) }; } catch { return null; } }).filter(Boolean);
   } catch { return []; } finally {
     if (db) { try { db.close(); } catch { /* already closed */ } }
   }
@@ -869,9 +869,11 @@ async function checkAutoSessions() {
   try {
     for (const [id, st] of [...autoSessions]) {
       if (!ptys.has(id)) { autoSessions.delete(id); continue; }
-      if (st.gaveUp || Date.now() - (lastPtyData.get(id) || 0) < AUTO_IDLE_MS) continue;
+      if (st.gaveUp) continue;
+      const idle = Date.now() - (lastPtyData.get(id) || 0) >= AUTO_IDLE_MS;
       const health = assessModelHealth(readOpencodeMessages(st.cwd, st.since - 1000), st.model);
-      if (!health.failing) continue;
+      // A stall shows a spinner (the terminal is never idle) but nothing is being produced, so it needs no idle wait.
+      if (!health.failing || (!health.stalled && !idle)) continue;
       const reason = (health.reason || 'error').slice(0, 80);
       autoBlocked[st.model] = Date.now() + AUTO_BLOCK_MS;
       const next = await resolveAutoModel(false);

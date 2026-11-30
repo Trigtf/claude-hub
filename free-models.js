@@ -54,9 +54,12 @@ function pickFreeModel(models, opts) {
 }
 
 // Decides whether the model of a running session is failing, from the assistant messages opencode stored
-// (newest first, each { role, modelID, providerID, error? }). A model counts as failing after `need`
-// consecutive errors; a user abort is ignored, a healthy answer ends the streak, other models are skipped.
-function assessModelHealth(messages, modelId, need = 2) {
+// (newest first, each { role, modelID, providerID, error?, time, _parts }):
+//  - a request that got no response at all (no completion, no output parts, zero tokens) for `stallMs` is a
+//    stall - this is how a throttled free model looks in practice, it raises no error;
+//  - otherwise `need` consecutive errors mean it is failing.
+// User aborts are ignored, a healthy or still-running answer ends the streak, other models are skipped.
+function assessModelHealth(messages, modelId, { need = 2, stallMs = 60000, now = Date.now() } = {}) {
   const [provider, ...rest] = String(modelId || '').split('/');
   const name = rest.join('/');
   let errors = 0;
@@ -64,12 +67,16 @@ function assessModelHealth(messages, modelId, need = 2) {
   for (const m of messages || []) {
     if (!m || m.role !== 'assistant' || m.providerID !== provider || m.modelID !== name) continue;
     if (m.error && m.error.name === 'MessageAbortedError') continue;
+    const created = m.time && m.time.created;
+    if (!m.error && created && !m.time.completed && m._parts === 0 && now - created >= stallMs) {
+      return { failing: true, stalled: true, reason: `no response for ${Math.round((now - created) / 1000)}s` };
+    }
     if (!m.error) break;
     errors += 1;
     if (!reason) reason = [m.error.name, m.error.data && m.error.data.message].filter(Boolean).join(': ');
     if (errors >= need) break;
   }
-  return { failing: errors >= need, reason };
+  return { failing: errors >= need, stalled: false, reason };
 }
 
 module.exports = { parseVerboseModels, isFree, rankFreeModels, pickFreeModel, assessModelHealth };
