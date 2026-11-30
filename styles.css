@@ -121,9 +121,8 @@ button:hover { border-color: var(--accent); }
 #empty { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 15px; }
 .xterm { height: 100%; }
 .xterm-viewport { background-color: transparent !important; }
-/* xterm 6 draws its own scrollbar (.xterm-scrollable-element); keep it always visible */
-.xterm .xterm-scrollable-element > .scrollbar.vertical { opacity: 1 !important; transition: none; }
-.xterm .xterm-scrollable-element > .scrollbar.vertical > .slider { border-radius: 6px; }
+/* xterm 6 draws its own scrollbar (.xterm-scrollable-element); hidden, wheel scrolling still works */
+.xterm .xterm-scrollable-element > .scrollbar { display: none !important; }
 #scroll-latest { position: absolute; right: 22px; bottom: 16px; z-index: 6; padding: 4px 12px; border-radius: 14px; background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); box-shadow: 0 2px 8px rgba(0, 0, 0, .35); font-size: 12px; font-weight: 600; }
 #scroll-latest:hover { filter: brightness(1.08); border-color: var(--accent); }
 #scroll-latest[hidden] { display: none; }
@@ -171,7 +170,7 @@ button.link { background: none; border: none; color: var(--accent); padding: 0 2
 #outputs-list li.out { background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; cursor: grab; }
 #outputs-list li.out.fresh { border-color: var(--accent); }
 #outputs-list .oprev { width: 100%; max-height: 130px; object-fit: contain; background: var(--bg); border-radius: 6px; cursor: zoom-in; }
-#outputs-list pre.otext { margin: 0; padding: 6px 8px; max-height: 120px; overflow: hidden; background: var(--bg); border-radius: 6px; font: 11px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--dim); white-space: pre-wrap; word-break: break-all; }
+#outputs-list pre.otext { margin: 0; padding: 6px 8px; max-height: 120px; overflow: hidden; background: var(--bg); border-radius: 6px; font: 11px/1.4 "Cascadia Mono", Consolas, monospace; color: var(--dim); white-space: pre-wrap; word-break: break-all; cursor: text; user-select: text; }
 #outputs-list .obadge { height: 54px; display: grid; place-items: center; background: var(--bg); border-radius: 6px; color: var(--accent); font-weight: 700; font-size: 18px; letter-spacing: 1px; }
 #outputs-list .oname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #outputs-list .ometa { color: var(--dim); font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

@@ -98,6 +98,7 @@ function renderList() {
       head.appendChild(count);
       head.title = p.group;
       head.addEventListener('click', () => toggleGroup(p.group));
+      head.addEventListener('contextmenu', (e) => { e.preventDefault(); window.hub.groupMenu(p.group, lang()); });
       listEl.appendChild(head);
       body = { count, open, n: 0 };
       groupBody.set(p.group, body);
@@ -188,6 +189,10 @@ window.hub.onProjectAction(async ({ action, path: projectPath }) => {
     if (p) showRenameDialog(p.path, p.name);
   } else if (action === 'hide') {
     const res = await window.hub.hideProject(projectPath);
+    if (!res.ok) alert(res.error);
+    await loadProjects();
+  } else if (action === 'hideGroup') {
+    const res = await window.hub.hideGroup(projectPath);
     if (!res.ok) alert(res.error);
     await loadProjects();
   } else if (action === 'unhideAll') {
@@ -414,28 +419,63 @@ function inputRow(term, y) {
   return { y, cells, border: false, a, b, lb, rb, prompt, blank: b <= a && !prompt };
 }
 
+// Locate the input near the bottom of the screen, independent of where the hardware cursor
+// happens to be (Claude Code can leave it on a hint/status row).
+function scanInputBlock(term) {
+  const buf = term.buffer.active;
+  const lastY = Math.min(buf.length - 1, buf.baseY + term.rows - 1);
+  const ccy = buf.baseY + buf.cursorY;
+  const pickCy = (rows) => (rows.find((r) => r.y === ccy) ? ccy : rows[rows.length - 1].y);
+  // Bordered input box: find its bottom border, then the content rows above it.
+  for (let y = lastY; y >= Math.max(0, lastY - 30); y--) {
+    const r = inputRow(term, y);
+    if (!r || !r.border) continue;
+    const rows = [];
+    for (let yy = y - 1; yy >= Math.max(0, y - 12); yy--) {
+      const rr = inputRow(term, yy);
+      if (!rr || rr.border) break;
+      rows.unshift(rr);
+    }
+    while (rows.length && rows[0].blank) rows.shift();
+    while (rows.length && rows[rows.length - 1].blank) rows.pop();
+    if (rows.length && rows.some((rr) => rr.prompt)) return { rows, cy: pickCy(rows) };
+  }
+  // Plain prompt line ("> text").
+  for (let y = lastY; y >= Math.max(0, lastY - 20); y--) {
+    const r = inputRow(term, y);
+    if (!r || r.border || !r.prompt) continue;
+    return { rows: [r], cy: r.y };
+  }
+  return null;
+}
+
 function findInputBlock(term) {
   const buf = term.buffer.active;
   const cy = buf.baseY + buf.cursorY;
   const cur = inputRow(term, cy);
-  if (!cur || cur.border) return null;
-  if (cur.blank && cur.lb < 0) return null;
-  const rows = [cur];
-  // Inside a bordered box (opencode): grow along rows that share the same left bar column.
-  if (cur.lb >= 0) {
-    for (let y = cy - 1; y >= Math.max(0, cy - 25); y--) {
-      const r = inputRow(term, y);
-      if (!r || r.border || r.blank || r.lb !== cur.lb) break;
-      rows.unshift(r);
-      if (r.prompt) break;
+  // If the cursor is on the prompt or inside a bordered input (opencode), trust it.
+  if (cur && !cur.border && (cur.prompt || cur.lb >= 0)) {
+    const rows = [cur];
+    if (cur.lb >= 0) {
+      for (let y = cy - 1; y >= Math.max(0, cy - 25); y--) {
+        const r = inputRow(term, y);
+        if (!r || r.border || r.blank || r.lb !== cur.lb) break;
+        rows.unshift(r);
+        if (r.prompt) break;
+      }
+      for (let y = cy + 1; y < buf.length; y++) {
+        const r = inputRow(term, y);
+        if (!r || r.border || r.blank || r.lb !== cur.lb || r.prompt) break;
+        rows.push(r);
+      }
     }
-    for (let y = cy + 1; y < buf.length; y++) {
-      const r = inputRow(term, y);
-      if (!r || r.border || r.blank || r.lb !== cur.lb || r.prompt) break;
-      rows.push(r);
-    }
+    return { rows, cy };
   }
-  return { rows, cy };
+  // Otherwise the cursor is elsewhere (Claude Code status/hint row): scan the bottom of the screen.
+  const scanned = scanInputBlock(term);
+  if (scanned) return scanned;
+  if (!cur || cur.border || (cur.blank && cur.lb < 0)) return null;
+  return { rows: [cur], cy };
 }
 
 const rowText = (r, from, to) => r.cells.slice(from, to).join('').trimEnd();
@@ -449,8 +489,16 @@ function selectCommandLine(s) {
   const length = (last.y - first.y) * s.term.cols + (last.b - first.a);
   if (length <= 0) { s.term.clearSelection(); s.cleanSel = null; return true; }
   s.term.select(first.a, first.y, length);
-  s.cleanSel = { key: s.term.getSelection(), text: blk.rows.map((r) => rowText(r, r.a, r.b)).join('\n') };
-  if (first === last) s.cleanSel.del = { row: first, from: first.a, to: first.b, sig: rowText(first, first.a, first.b), ...caretOf(s.term) };
+  s.cleanSel = { key: s.term.getSelection(), text: blk.rows.map((r) => rowText(r, r.a, r.b)).join('\n'), at: Date.now() };
+  s.cleanSel.del = {
+    rows: blk.rows.map((r, i) => ({
+      y: r.y,
+      from: i === 0 ? first.a : r.a,
+      to: i === blk.rows.length - 1 ? last.b : r.b,
+      sig: rowText(r, r.a, r.b),
+    })),
+    ...caretOf(s.term),
+  };
   return true;
 }
 
@@ -465,7 +513,7 @@ function selectLineEdge(s, toStart) {
   const to = toStart ? caret : row.b;
   if (to <= from) return true;
   s.term.select(from, row.y, to - from);
-  s.cleanSel = { key: s.term.getSelection(), text: rowText(row, from, to) };
+  s.cleanSel = { key: s.term.getSelection(), text: rowText(row, from, to), at: Date.now() };
   if (onCursorRow) s.cleanSel.del = { row, from, to, sig: rowText(row, row.a, row.b), ...caretOf(s.term) };
   return true;
 }
@@ -515,7 +563,7 @@ function applyKbSel(s, blk) {
   const startRow = Math.floor(startAbs / cols);
   const startCol = startAbs - startRow * cols;
   s.term.select(startCol, startRow, len);
-  s.cleanSel = { key: s.term.getSelection(), text: cleanRangeText(s.term, startRow, startCol, len) };
+  s.cleanSel = { key: s.term.getSelection(), text: cleanRangeText(s.term, startRow, startCol, len), at: Date.now() };
   if (anchor.y === caret.y) {
     const row = blk.rows.find((r) => r.y === anchor.y);
     const from = Math.min(anchor.col, caret.col);
@@ -560,24 +608,64 @@ function handleKbSel(s, code) {
 const caretOf = (term) => ({ cx: term.buffer.active.cursorX, cy: term.buffer.active.baseY + term.buffer.active.cursorY });
 const charCount = (cells, from, to) => cells.slice(from, to).filter((c) => c !== '').length;
 
+// Visible text of the agent's current input block (empty when there is none).
+function inputBlockText(term) {
+  const blk = findInputBlock(term);
+  if (!blk) return '';
+  return blk.rows.map((r) => rowText(r, r.a, r.b)).join('\n');
+}
+
 // Deletes the selected command-line text inside the agent: move the caret to the selection end (Right arrows)
-// and Backspace over it. Only done when the selection is on one row and the row/caret are unchanged since it was made.
+// and Backspace over it. Then keep checking the input: agents can process/repaint slower than the
+// character count suggests, so any characters left over are deleted on follow-up passes.
 function deleteCleanSelection(s) {
   const sel = s.cleanSel;
-  if (!s.alive || !sel || !sel.del || !s.term.hasSelection() || s.term.getSelection() !== sel.key) return false;
+  if (!s.alive || !sel || !sel.del) return false;
+  // Ignore stale selections: the agent may have repainted the line since Ctrl+A.
+  if (!sel.at || Date.now() - sel.at > 5000) { s.cleanSel = null; return false; }
+  const original = sel.text;
   const d = sel.del;
+  const rows = d.rows || [{ y: d.row.y, from: d.from, to: d.to, sig: d.sig }];
   const cur = caretOf(s.term);
-  const r = inputRow(s.term, d.row.y);
-  const unchanged = r && !r.border && r.a === d.row.a && r.b === d.row.b && rowText(r, r.a, r.b) === d.sig;
-  if (!unchanged || cur.cx !== d.cx || cur.cy !== d.cy || cur.cy !== d.row.y) { s.cleanSel = null; return false; }
-  const caret = Math.min(Math.max(cur.cx, d.from), d.to);
-  const right = charCount(r.cells, caret, d.to);
-  const back = charCount(r.cells, d.from, d.to);
+  const caretIdx = rows.findIndex((row) => row.y === cur.cy);
+  if (caretIdx < 0) { s.cleanSel = null; return false; }
+
+  // Make sure the selected rows still look the way they did when they were selected.
+  const live = [];
+  for (const row of rows) {
+    const r = inputRow(s.term, row.y);
+    if (!r || r.border || rowText(r, r.a, r.b) !== row.sig) { s.cleanSel = null; return false; }
+    live.push(r);
+  }
+  if (cur.cx !== d.cx) { s.cleanSel = null; return false; }
+
+  const caretRow = live[caretIdx];
+  const start = Math.min(Math.max(cur.cx, rows[caretIdx].from), rows[caretIdx].to);
+  let moves = '\x1b[C'.repeat(charCount(caretRow.cells, start, rows[caretIdx].to));
+  let back = charCount(caretRow.cells, rows[caretIdx].from, rows[caretIdx].to);
+  for (let i = caretIdx + 1; i < rows.length; i++) {
+    moves += '\x1b[B' + '\x1b[C'.repeat(charCount(live[i].cells, rows[i].from, rows[i].to));
+    back += charCount(live[i].cells, rows[i].from, rows[i].to);
+  }
   if (!back) return false;
-  window.hub.write(s.id, '\x1b[C'.repeat(right) + '\x7f'.repeat(back));
+  window.hub.write(s.id, moves + '\x7f'.repeat(back + Math.max(0, rows.length - caretIdx - 1)));
   s.term.clearSelection();
   s.cleanSel = null;
   s.typed = true;
+
+  const flat = (t) => t.replace(/\s+/g, '');
+  const want = flat(original);
+  const token = {};
+  s.deleting = token;
+  let tries = 0;
+  const finish = () => {
+    if (s.deleting !== token || !s.alive) return;
+    const left = flat(inputBlockText(s.term));
+    if (!left || !want.startsWith(left) || ++tries > 10) { s.deleting = null; return; }
+    window.hub.write(s.id, '\x7f'.repeat(left.length + 1));
+    setTimeout(finish, 120);
+  };
+  setTimeout(finish, 120);
   return true;
 }
 
@@ -598,6 +686,7 @@ function createSession(project) {
     fontSize: font.size,
     cursorBlink: true,
     scrollback: 5000,
+    overviewRuler: { width: 1 },
     allowProposedApi: true,
     theme: TERM_THEMES[currentTheme()],
     minimumContrastRatio: currentTheme() === 'light' ? 4.5 : 1,
@@ -617,6 +706,7 @@ function createSession(project) {
       return;
     }
     s.typed = true;
+    s.deleting = null;
     s.kbSel = null;
     if (d === '\r') s.pendingPastes = [];
     window.hub.write(id, d);
@@ -624,8 +714,36 @@ function createSession(project) {
   term.onResize(({ cols, rows }) => { if (s.alive) window.hub.resize(id, cols, rows); });
   term.onScroll(() => { if (s.key === activeKey) updateScrollLatest(); });
 
+  const copySelection = () => {
+    window.hub.writeClipboard(selectionText(s));
+    term.clearSelection();
+  };
+  // Paste explicitly through the clipboard API: the native paste event is unreliable in the Electron terminal.
+  const pasteClipboard = async () => {
+    deleteCleanSelection(s);
+    const r = await readClipboardData();
+    if (r.type === 'image') {
+      const item = { path: r.path, isImage: true };
+      addItems([item], false, s.key);
+      insertPaths([r.path], s);
+      trackTerminalPaste(s, item);
+    } else if (r.type === 'text') term.paste(r.text);
+  };
+  const selectInput = () => {
+    // Only ever select the command line: never fall back to the whole screen.
+    if (selectCommandLine(s)) return true;
+    const b = term.buffer.active;
+    term.select(0, b.baseY + b.cursorY, term.cols);
+    s.cleanSel = null;
+    return true;
+  };
+
   term.attachCustomKeyEventHandler((ev) => {
-    if (ev.type === 'keydown' && (ev.key === 'Backspace' || ev.key === 'Delete')) {
+    if (ev.type === 'keydown' && ev.code === 'Insert' && !ev.altKey) {
+      if (ev.shiftKey && !ev.ctrlKey) { ev.preventDefault(); pasteClipboard(); return false; }
+      if (ev.ctrlKey && !ev.shiftKey && term.hasSelection()) { ev.preventDefault(); copySelection(); return false; }
+    }
+    if (ev.type === 'keydown' && (ev.key === 'Backspace' || ev.key === 'Delete' || ev.code === 'Backspace' || ev.code === 'Delete')) {
       const removed = deleteCleanSelection(s);
       s.kbSel = null;
       s.reconcileArmedUntil = Date.now() + 5000;
@@ -653,35 +771,22 @@ function createSession(project) {
     if (ev.code === 'Digit0' || ev.code === 'Numpad0') { ev.preventDefault(); zoomTerm(0); return false; }
     // ev.code is the physical key, so this works with any layout (e.g. Greek, where Ctrl+V gives a non-Latin key).
     if (ev.code === 'KeyA' && !ev.altKey && !ev.shiftKey) {
+      // In an agent input box: select the command line. On a plain shell prompt
+      // (nothing detected): let Ctrl+A through as the usual beginning-of-line.
+      if (!selectCommandLine(s)) return true;
+      s.kbSel = null;
       ev.preventDefault();
-      // Only ever select the command line: never fall back to the whole screen.
-      if (!selectCommandLine(s)) {
-        const b = term.buffer.active;
-        const y = b.baseY + b.cursorY;
-        term.select(0, y, term.cols);
-        s.cleanSel = null;
-      }
       return false;
     }
     const k = ev.code === 'KeyV' ? 'v' : ev.code === 'KeyC' ? 'c' : ev.key.toLowerCase();
     if (k === 'v' && !ev.altKey) {
-      // Paste explicitly via the main-process clipboard: the native paste event
-      // is unreliable in the Electron terminal. preventDefault stops a double paste.
+      // preventDefault stops the native paste event, so the text is never pasted twice.
       ev.preventDefault();
-      deleteCleanSelection(s);
-      readClipboardData().then((r) => {
-        if (r.type === 'image') {
-          const item = { path: r.path, isImage: true };
-          addItems([item], false, s.key);
-          insertPaths([r.path], s);
-          trackTerminalPaste(s, item);
-        } else if (r.type === 'text') term.paste(r.text);
-      });
+      pasteClipboard();
       return false;
     }
     if (k === 'c' && term.hasSelection()) {
-      window.hub.writeClipboard(selectionText(s));
-      term.clearSelection();
+      copySelection();
       return false;
     }
     return true;
@@ -708,14 +813,11 @@ function createSession(project) {
 
   container.addEventListener('contextmenu', async (e) => {
     e.preventDefault();
-    if (term.hasSelection()) { window.hub.writeClipboard(selectionText(s)); term.clearSelection(); return; }
-    const r = await readClipboardData();
-    if (r.type === 'image') {
-      const item = { path: r.path, isImage: true };
-      addItems([item], false, s.key);
-      insertPaths([r.path], s);
-      trackTerminalPaste(s, item);
-    } else if (r.type === 'text') term.paste(r.text);
+    const action = await window.hub.terminalMenu({ hasSelection: term.hasSelection(), lang: lang() });
+    if (action === 'copy') copySelection();
+    else if (action === 'paste') await pasteClipboard();
+    else if (action === 'select') selectInput();
+    if (action) term.focus();
   });
 
   return s;
@@ -775,18 +877,32 @@ function closeSession(s) {
   persistTabs();
 }
 
+async function restartSession(s) {
+  if (!s || s.project.special) return;
+  window.hub.kill(s.id);
+  s.alive = false;
+  s.started = false;
+  s.pendingPastes = [];
+  s.kbSel = null;
+  s.cleanSel = null;
+  try { s.term.reset(); } catch { /* terminal already disposed */ }
+  await startPty(s);
+}
+
 // Restart every open project terminal so a change of agent takes effect immediately.
 async function restartSessionsForAgent() {
   for (const s of [...sessions.values()]) {
     if (s.project.special || !s.alive) continue;
-    window.hub.kill(s.id);
-    s.alive = false;
-    s.started = false;
-    s.pendingPastes = [];
-    s.kbSel = null;
-    s.cleanSel = null;
-    try { s.term.reset(); } catch { /* terminal already disposed */ }
-    await startPty(s);
+    await restartSession(s);
+  }
+}
+
+// Self-heal: if a running tab is on a different agent than the current setting, restart it.
+async function ensureAgentsMatch() {
+  const want = currentAgent();
+  for (const s of [...sessions.values()]) {
+    if (s.project.special || !s.alive || s.agent === want) continue;
+    await restartSession(s);
   }
 }
 
@@ -1078,6 +1194,15 @@ const onlyDeliv = $('#only-deliv');
 const CODE_EXT = new Set(['js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'py', 'pyc', 'css', 'scss', 'less', 'java', 'class', 'c', 'h', 'cpp', 'hpp', 'cs', 'go', 'rs', 'rb', 'php', 'sh', 'bat', 'cmd', 'ps1', 'lua', 'vue', 'svelte', 'lock', 'map', 'toml', 'ini', 'cfg', 'conf', 'yml', 'yaml', 'json', 'gitignore', 'env']);
 const PREVIEW_TEXT_EXT = new Set(['txt', 'md', 'csv', 'tsv', 'log', 'json', 'xml', 'yaml', 'yml', 'html', 'htm', 'sql', 'ini', 'js', 'py', 'css', 'ts']);
 let outputs = [];
+let lastOutSelection = '';
+
+// Right-clicking clears the browser selection. Keep the last selection made inside
+// the outputs list so "Copy selection" can still use it.
+document.addEventListener('selectionchange', () => {
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed) return;
+  lastOutSelection = sel.anchorNode && outList.contains(sel.anchorNode) ? sel.toString() : '';
+});
 
 const extOf = (name) => (/\.([a-z0-9]+)$/i.exec(name) || [, ''])[1].toLowerCase();
 
@@ -1112,13 +1237,24 @@ function renderOutputs() {
     li.title = t('Drag it to any folder or app');
     li.addEventListener('dragstart', (e) => { e.preventDefault(); window.hub.startDrag(o.path); });
 
+    let previewEl = null;
     if (IMAGE_EXT.test(o.name)) {
       const img = el('img', 'oprev');
       img.src = `${fileUrl(o.path)}?t=${Math.round(o.mtime)}`;
       img.addEventListener('click', () => showImage(img.src));
       li.appendChild(img);
     } else if (typeof o.text === 'string') {
-      li.appendChild(el('pre', 'otext', o.text.split('\n').slice(0, 8).join('\n').slice(0, 500)));
+      const pre = el('pre', 'otext', o.text.split('\n').slice(0, 8).join('\n').slice(0, 500));
+      // Let the mouse select text inside the preview instead of starting a file drag.
+      pre.addEventListener('mousedown', (e) => {
+        li.draggable = false;
+        e.stopPropagation();
+        const restore = () => { li.draggable = true; document.removeEventListener('mouseup', restore); };
+        document.addEventListener('mouseup', restore);
+      });
+      pre.addEventListener('dragstart', (e) => e.preventDefault());
+      li.appendChild(pre);
+      previewEl = pre;
     } else {
       li.appendChild(el('div', 'obadge', (o.ext || 'FILE').toUpperCase().slice(0, 5)));
     }
@@ -1129,6 +1265,18 @@ function renderOutputs() {
     li.appendChild(el('div', 'ometa', `${o.projectName}  •  ${fmtSize(o.size)}  •  ${fmtTime(o.mtime)}`));
 
     const btns = el('div', 'obtns');
+    if (previewEl) {
+      const copy = el('button', null, t('Copy'));
+      copy.title = t('Copies the selected text, or the whole preview if nothing is selected.');
+      copy.addEventListener('click', () => {
+        const sel = window.getSelection();
+        const selected = sel && !sel.isCollapsed && previewEl.contains(sel.anchorNode) ? sel.toString() : '';
+        window.hub.writeClipboard(selected || o.text);
+        copy.textContent = t('Copied');
+        setTimeout(() => { copy.textContent = t('Copy'); }, 1600);
+      });
+      btns.appendChild(copy);
+    }
     const save = el('button', 'save', t('Save as...'));
     save.addEventListener('click', async () => {
       const r = await window.hub.saveFile(o.path);
@@ -1141,6 +1289,21 @@ function renderOutputs() {
     reveal.addEventListener('click', () => window.hub.revealFile(o.path));
     btns.append(save, open, reveal);
     li.appendChild(btns);
+    li.addEventListener('contextmenu', async (e) => {
+      e.preventDefault();
+      const sel = window.getSelection();
+      const selected = sel && !sel.isCollapsed ? sel.toString() : lastOutSelection;
+      const action = await window.hub.outputMenu({
+        hasSelection: Boolean(selected && selected.trim()),
+        hasText: typeof o.text === 'string',
+        lang: lang(),
+      });
+      const copyText = action === 'copy-selection' ? selected : action === 'copy-preview' ? o.text : null;
+      if (copyText !== null && copyText !== undefined) window.hub.writeClipboard(copyText);
+      else if (action === 'save') save.click();
+      else if (action === 'open') window.hub.openFile(o.path);
+      else if (action === 'folder') window.hub.revealFile(o.path);
+    });
     outList.appendChild(li);
   }
 }
@@ -1454,6 +1617,17 @@ $('#set-root-add').addEventListener('click', () => addRootRow());
 
 async function showSettings() {
   const base = await window.hub.getSettings();
+  // If a live terminal is already running a different agent than the stored setting,
+  // treat the running tab as the truth so the dropdown matches what is actually connected.
+  const act = sessions.get(activeKey);
+  const live = (act && !act.project.special && act.alive && act.agent)
+    ? act
+    : [...sessions.values()].find((s) => !s.project.special && s.alive && s.agent);
+  if (live && live.agent !== currentAgent()) {
+    localStorage.setItem('hubAgent', live.agent);
+    window.hub.setAgent(live.agent).catch(() => {});
+    applyAuthVisibility();
+  }
   setPathEl.value = base.newProjectsPath;
   fillRoots(base.scanRoots);
   const font = termFontSettings();
@@ -1462,7 +1636,7 @@ async function showSettings() {
   $('#set-webgl').checked = localStorage.getItem('termWebgl') === '1';
   $('#set-resume').checked = localStorage.getItem('resumeLast') !== '0';
   $('#set-theme').value = currentTheme();
-  $('#set-agent').value = base.agent || currentAgent();
+  $('#set-agent').value = currentAgent();
   $('#set-lang').value = ['en', 'el'].includes(localStorage.getItem('hubLang')) ? localStorage.getItem('hubLang') : 'auto';
   updateSample();
   $('#set-error').textContent = '';
@@ -1577,6 +1751,8 @@ dlgSet.addEventListener('submit', async (e) => {
       window.hub.setAgent(local).catch(() => {});
     }
   } catch { /* fall back to localStorage */ }
+  applyAuthVisibility(); // the agent may have just been corrected from config.json
   await loadProjects();
   await restoreTabs();
+  await ensureAgentsMatch();
 })();

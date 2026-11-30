@@ -47,6 +47,9 @@ const alphaDir = path.join(projectsDir, 'alpha');
 const monorepoDir = path.join(projectsDir, 'monorepo');
 const nestedDir = path.join(monorepoDir, 'packages', 'app');
 const opencodeDir = path.join(projectsDir, 'oc-only');
+const junkDir = path.join(projectsDir, 'Windows Serials');
+const containerDir = path.join(projectsDir, 'EDO');
+const groupedDir = path.join(containerDir, 'real-project');
 
 function writeFile(file, text = '') {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -64,6 +67,12 @@ function setupWorld() {
   writeFile(path.join(nestedDir, 'package.json'), '{}');
 
   fs.mkdirSync(opencodeDir, { recursive: true });
+
+  fs.mkdirSync(path.join(junkDir, 'keys'), { recursive: true });
+  fs.mkdirSync(path.join(junkDir, 'more keys'), { recursive: true });
+
+  writeFile(path.join(groupedDir, 'package.json'), '{}');
+  fs.mkdirSync(path.join(containerDir, 'not-a-project'), { recursive: true });
 
   writeFile(
     path.join(tmpHome, '.claude', 'projects', 'sess1', 'chat.jsonl'),
@@ -140,4 +149,33 @@ test('a missing opencode database does not break the list', () => {
   fs.rmSync(process.env.HUB_OPENCODE_DB, { force: true });
   const items = list();
   assert.equal(items.length >= 3, true);
+});
+
+test('ignores a markerless folder whose children are not projects', () => {
+  const items = list();
+  assert.equal(items.some((p) => p.path === junkDir), false);
+  assert.equal(items.some((p) => p.name === 'keys'), false);
+});
+
+test('groups real projects under a markerless container and skips non-projects', () => {
+  const items = list();
+  assert.equal(items.some((p) => p.path === containerDir), false);
+  assert.equal(items.some((p) => p.name === 'not-a-project'), false);
+  const grouped = items.find((p) => p.path === groupedDir);
+  assert.ok(grouped);
+  assert.equal(grouped.group, containerDir);
+  assert.equal(grouped.groupName, 'EDO');
+});
+
+test('hideGroup hides the container projects and unhideAll restores them', async () => {
+  const hideGroup = handlers.get('projects:hideGroup');
+  const unhideAll = handlers.get('projects:unhideAll');
+
+  assert.deepEqual(await hideGroup({}, containerDir), { ok: true });
+  assert.equal(list().some((p) => p.path === groupedDir), false);
+  const cfg = JSON.parse(fs.readFileSync(process.env.HUB_CONFIG, 'utf8'));
+  assert.deepEqual(cfg.hidden_groups, [containerDir]);
+
+  assert.deepEqual(await unhideAll(), { ok: true });
+  assert.equal(list().some((p) => p.path === groupedDir), true);
 });

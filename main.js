@@ -580,6 +580,16 @@ function hasListedAncestor(p, found) {
   }
 }
 
+function hasAncestorIn(p, set) {
+  let dir = path.normalize(String(p));
+  while (true) {
+    if (set.has(normKey(dir))) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 function buildProjects() {
   const cfg = readConfig();
   const sessions = agentSessionIndex();
@@ -587,6 +597,7 @@ function buildProjects() {
   const isExcluded = (name) => excludeRes.some((re) => re.test(String(name).toLowerCase()));
   const found = new Map();
   const containers = new Set();
+  const hiddenGroups = new Set((cfg.hidden_groups || []).map(normKey));
 
   const hidden = new Set((cfg.hidden || []).map(normKey));
   const add = (p, name, opts = {}) => {
@@ -617,7 +628,10 @@ function buildProjects() {
     });
   };
 
-  for (const item of cfg.pinned || []) add(item.path, item.name || path.basename(item.path), { pinned: true, root: true });
+  for (const item of cfg.pinned || []) {
+    if (hasAncestorIn(item.path, hiddenGroups)) continue;
+    add(item.path, item.name || path.basename(item.path), { pinned: true, root: true });
+  }
 
   const scanRoots = [...(cfg.scan_roots || [])];
   if (cfg.new_projects_path) scanRoots.push(cfg.new_projects_path);
@@ -627,20 +641,28 @@ function buildProjects() {
     for (const k of kids) {
       if (!k.isDirectory() || k.name.startsWith('.') || SKIP_DIRS.has(k.name.toLowerCase()) || isExcluded(k.name)) continue;
       const full = path.join(root, k.name);
+      if (hidden.has(normKey(full)) || hiddenGroups.has(normKey(full))) continue;
       const info = dirInfo(full);
-      // A folder with no project marker that only groups subfolders (e.g. EDO, EDW) is not a project itself: list its subfolders instead.
-      const subs = info.root ? [] : childDirs(full, isExcluded);
-      if (subs.length) {
-        containers.add(normKey(full));
-        for (const s of subs) add(s, path.basename(s), { root: true, aiConfig: dirInfo(s).aiConfig, group: full });
-      } else add(full, k.name, { root: true, aiConfig: info.aiConfig });
+      if (info.root || sessions.has(normKey(full))) {
+        add(full, k.name, { root: true, aiConfig: info.aiConfig });
+        continue;
+      }
+      // A markerless folder is only a group container when its subfolders are real
+      // projects (markers or agent sessions). Otherwise it is ignored entirely.
+      const subs = childDirs(full, isExcluded).filter((s) => dirInfo(s).root || sessions.has(normKey(s)));
+      if (!subs.length) continue;
+      containers.add(normKey(full));
+      for (const s of subs) add(s, path.basename(s), { root: true, aiConfig: dirInfo(s).aiConfig, group: full });
     }
   }
 
-  for (const hit of autoScan(cfg, excludeRes)) add(hit.path, path.basename(hit.path), { root: true, aiConfig: hit.aiConfig });
+  for (const hit of autoScan(cfg, excludeRes)) {
+    if (hasAncestorIn(hit.path, hiddenGroups)) continue;
+    add(hit.path, path.basename(hit.path), { root: true, aiConfig: hit.aiConfig });
+  }
 
   for (const [key, hit] of sessions) {
-    if (containers.has(key) || isExcluded(path.basename(hit.cwd))) continue;
+    if (containers.has(key) || hasAncestorIn(hit.cwd, hiddenGroups) || isExcluded(path.basename(hit.cwd))) continue;
     add(hit.cwd, key === normKey(HOME) ? 'Home' : path.basename(hit.cwd), { agents: hit.agents });
   }
 
@@ -679,12 +701,21 @@ const EL_MAIN = {
   'Pin to top': 'Καρφίτσωμα (πάνω-πάνω)',
   'Open folder': 'Άνοιγμα φακέλου',
   'Copy path': 'Αντιγραφή διαδρομής',
+  'Copy': 'Αντιγραφή',
+  'Paste': 'Επικόλληση',
+  'Select command line': 'Επιλογή γραμμής εντολών',
   'Rename...': 'Μετονομασία...',
   'Reset order (recent first)': 'Επαναφορά σειράς (πρόσφατα πρώτα)',
   'No previous session - starting a new one': 'Δεν υπάρχει προηγούμενη συνεδρία - ξεκινάει νέα',
 };
 Object.assign(EL_MAIN, {
   'Hide from list': 'Απόκρυψη από τη λίστα',
+  'Hide group': 'Απόκρυψη ομάδας',
+  'Copy selection': 'Αντιγραφή επιλογής',
+  'Copy preview': 'Αντιγραφή προεπισκόπησης',
+  'Save as...': 'Αποθήκευση ως...',
+  'Open': 'Άνοιγμα',
+  'Folder': 'Φάκελος',
   'Delete project...': 'Διαγραφή project...',
   'Restore hidden projects ({n})': 'Επαναφορά κρυμμένων projects ({n})',
   'Move to Recycle Bin': 'Μεταφορά στον Κάδο Ανακύκλωσης',
@@ -808,6 +839,29 @@ ipcMain.handle('file:save', async (e, p) => {
   return { saved: res.filePath };
 });
 
+// Terminal right-click menu: resolves with the chosen action, or null when it was dismissed.
+ipcMain.handle('terminal:menu', (e, { hasSelection, lang } = {}) => new Promise((resolve) => {
+  const menu = Menu.buildFromTemplate([
+    { label: tr(lang, 'Copy'), accelerator: 'Ctrl+C', registerAccelerator: false, enabled: Boolean(hasSelection), click: () => resolve('copy') },
+    { label: tr(lang, 'Paste'), accelerator: 'Ctrl+V', registerAccelerator: false, click: () => resolve('paste') },
+    { type: 'separator' },
+    { label: tr(lang, 'Select command line'), accelerator: 'Ctrl+A', registerAccelerator: false, click: () => resolve('select') },
+  ]);
+  menu.popup({ window: BrowserWindow.fromWebContents(e.sender), callback: () => setTimeout(() => resolve(null), 150) });
+}));
+
+ipcMain.handle('output:menu', (e, { hasSelection, hasText, lang } = {}) => new Promise((resolve) => {
+  const menu = Menu.buildFromTemplate([
+    { label: tr(lang, 'Copy selection'), accelerator: 'Ctrl+C', registerAccelerator: false, enabled: Boolean(hasSelection), click: () => resolve('copy-selection') },
+    { label: tr(lang, 'Copy preview'), enabled: Boolean(hasText), click: () => resolve('copy-preview') },
+    { type: 'separator' },
+    { label: tr(lang, 'Save as...'), click: () => resolve('save') },
+    { label: tr(lang, 'Open'), click: () => resolve('open') },
+    { label: tr(lang, 'Folder'), click: () => resolve('folder') },
+  ]);
+  menu.popup({ window: BrowserWindow.fromWebContents(e.sender), callback: () => setTimeout(() => resolve(null), 150) });
+}));
+
 ipcMain.handle('url:open', (_e, raw) => {
   let u;
   try { u = new URL(String(raw)); } catch { return false; }
@@ -849,7 +903,8 @@ ipcMain.on('project:menu', (e, { path: projectPath, pinned, lang }) => {
   let isDir = false;
   try { isDir = fs.statSync(p).isDirectory(); } catch { /* missing folder */ }
   const act = (action) => () => e.sender.send('project:action', { action, path: p });
-  const hiddenCount = (readConfig().hidden || []).length;
+  const cfgNow = readConfig();
+  const hiddenCount = (cfgNow.hidden || []).length + (cfgNow.hidden_groups || []).length;
   Menu.buildFromTemplate([
     { label: tr(lang, pinned ? 'Unpin' : 'Pin to top'), click: act('pin') },
     { type: 'separator' },
@@ -865,6 +920,19 @@ ipcMain.on('project:menu', (e, { path: projectPath, pinned, lang }) => {
   ]).popup({ window: BrowserWindow.fromWebContents(e.sender) });
 });
 
+ipcMain.on('group:menu', (e, { path: groupPath, lang }) => {
+  const g = String(groupPath);
+  let isDir = false;
+  try { isDir = fs.statSync(g).isDirectory(); } catch { /* missing folder */ }
+  const act = (action) => () => e.sender.send('project:action', { action, path: g });
+  Menu.buildFromTemplate([
+    { label: tr(lang, 'Hide group'), click: act('hideGroup') },
+    { type: 'separator' },
+    { label: tr(lang, 'Open folder'), enabled: isDir, click: () => shell.openPath(g) },
+    { label: tr(lang, 'Copy path'), click: () => clipboard.writeText(g) },
+  ]).popup({ window: BrowserWindow.fromWebContents(e.sender) });
+});
+
 // Hide = just stop listing it (nothing is touched on disk). Stored in config.json as "hidden".
 ipcMain.handle('projects:hide', (_e, projectPath) => {
   const r = readConfigStrict();
@@ -877,10 +945,27 @@ ipcMain.handle('projects:hide', (_e, projectPath) => {
   return { ok: true };
 });
 
+ipcMain.handle('projects:hideGroup', (_e, groupPath) => {
+  const r = readConfigStrict();
+  if (!r.ok) return { ok: false, error: r.error };
+  const cfg = r.cfg;
+  const g = String(groupPath);
+  const inGroup = (p) => {
+    const rel = path.relative(g, String(p));
+    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+  };
+  cfg.hidden_groups = [...(cfg.hidden_groups || []).filter((x) => !sameDir(x, g)), g];
+  cfg.pinned = (cfg.pinned || []).filter((x) => !inGroup(x.path));
+  if (cfg.order) cfg.order = cfg.order.filter((x) => !inGroup(x));
+  try { writeConfig(cfg); } catch (err) { return { ok: false, error: err.message }; }
+  return { ok: true };
+});
+
 ipcMain.handle('projects:unhideAll', () => {
   const r = readConfigStrict();
   if (!r.ok) return { ok: false, error: r.error };
   delete r.cfg.hidden;
+  delete r.cfg.hidden_groups;
   try { writeConfig(r.cfg); } catch (err) { return { ok: false, error: err.message }; }
   return { ok: true };
 });
