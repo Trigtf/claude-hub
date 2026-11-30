@@ -941,6 +941,13 @@ async function restoreTabs() {
   persistTabs();
 }
 
+window.hub.onModel((id, model) => {
+  const s = byId.get(id);
+  if (!s) return;
+  s.autoModel = model;
+  renderTabs();
+});
+
 window.hub.onData((id, data) => {
   const s = byId.get(id);
   if (!s) return;

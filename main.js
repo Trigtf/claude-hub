@@ -131,9 +131,10 @@ function findOpencode() {
 }
 
 // --- Auto (free models) for opencode ---------------------------------------------------------------
-const { parseVerboseModels, rankFreeModels } = require('./free-models');
+const { parseVerboseModels, rankFreeModels, assessModelHealth } = require('./free-models');
 const FREE_MODELS_TTL = 6 * 60 * 60 * 1000;
 let freeModelsCache = null; // { at, models }
+const autoBlocked = {}; // model id -> timestamp (ms) until which a failing free model is skipped
 
 function runOpencode(args) {
   return new Promise((resolve, reject) => {
@@ -156,7 +157,7 @@ async function loadFreeModels(refresh) {
 async function resolveAutoModel(refresh) {
   try {
     const { at, models } = await loadFreeModels(refresh);
-    const ranked = rankFreeModels(models);
+    const ranked = rankFreeModels(models, { blocked: autoBlocked });
     return {
       ok: true,
       model: ranked.length ? ranked[0].id : null,
@@ -770,6 +771,8 @@ Object.assign(EL_MAIN, {
   'A folder with this name already exists.': 'Υπάρχει ήδη φάκελος με αυτό το όνομα.',
   "Close this project's terminal first, then rename it.": 'Κλείσε πρώτα το terminal αυτού του project και μετά μετονόμασέ το.',
   'Could not rename the folder: {error}': 'Δεν ήταν δυνατή η μετονομασία του φακέλου: {error}',
+  'Auto model: {old} failed ({reason}) - switching to {model}': 'Αυτόματο μοντέλο: το {old} απέτυχε ({reason}) - αλλαγή σε {model}',
+  'Auto model: {old} failed ({reason}) and no other free model is available': 'Αυτόματο μοντέλο: το {old} απέτυχε ({reason}) και δεν υπάρχει άλλο δωρεάν μοντέλο',
 });
 const tr = (lang, en) => (lang === 'el' && EL_MAIN[en]) || en;
 const tf = (lang, en, vars = {}) => tr(lang, en).replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
@@ -794,9 +797,11 @@ function spawnPty(id, kind, cwd, resume, cols, rows, lang, agent = 'claude', mod
   ptys.set(id, p);
   ptyCwd.set(id, cwd);
   if (kind !== 'auth') startWatch(id, cwd);
+  if (agent === 'opencode' && model && kind !== 'auth') autoSessions.set(id, { kind, cwd, model, lang, since: Date.now(), gaveUp: false });
   let tail = '';
   p.onData((d) => {
     tail = (tail + d).slice(-2000);
+    lastPtyData.set(id, Date.now());
     if (win) win.webContents.send('pty:data', id, d);
   });
   p.onExit((e) => {
@@ -809,10 +814,80 @@ function spawnPty(id, kind, cwd, resume, cols, rows, lang, agent = 'claude', mod
       if (win) win.webContents.send('pty:data', id, `\r\n\x1b[33m[${tr(lang, 'No previous session - starting a new one')}]\x1b[0m\r\n`);
       try { spawnPty(id, kind, cwd, false, p.cols, p.rows, lang, agent, model); return; } catch { /* report the exit below */ }
     }
-    if (current) { ptys.delete(id); stopWatch(id); }
+    if (current) { ptys.delete(id); stopWatch(id); autoSessions.delete(id); }
     if (win) win.webContents.send('pty:exit', id, e.exitCode);
   });
 }
+
+// --- Auto-switch: leave a free model that keeps failing (rate limit, retired, ...) ------------------
+// opencode stores every assistant message with its model and error in its SQLite database. Two failures in a
+// row, once the session is idle, block that model for a while and restart the tab with the next free one.
+const AUTO_POLL_MS = 6000;
+const AUTO_IDLE_MS = 8000;
+const AUTO_BLOCK_MS = 30 * 60 * 1000;
+const autoSessions = new Map(); // pty id -> { kind, cwd, model, lang, since, gaveUp }
+const lastPtyData = new Map();
+let autoChecking = false;
+
+function readOpencodeMessages(cwd, since) {
+  let DatabaseSync;
+  try { ({ DatabaseSync } = require('node:sqlite')); } catch { return []; }
+  let db;
+  try {
+    db = new DatabaseSync(OPENCODE_DB, { readOnly: true });
+    const key = normKey(cwd);
+    const ids = db.prepare('select id, directory from session where time_updated >= ?').all(since)
+      .filter((r) => r.directory && normKey(r.directory) === key).map((r) => r.id);
+    if (!ids.length) return [];
+    const rows = db.prepare(`select data from message where time_created >= ? and session_id in (${ids.map(() => '?').join(',')}) order by time_created desc limit 12`).all(since, ...ids);
+    return rows.map((r) => { try { return JSON.parse(r.data); } catch { return null; } }).filter(Boolean);
+  } catch { return []; } finally {
+    if (db) { try { db.close(); } catch { /* already closed */ } }
+  }
+}
+
+function switchAutoModel(id, st, model, reason) {
+  const old = ptys.get(id);
+  if (!old) return;
+  const { cols, rows } = old;
+  stopWatch(id);
+  killedPtys.add(id);
+  ptys.delete(id);
+  try { old.kill(); } catch { /* already gone */ }
+  if (win) win.webContents.send('pty:data', id, `\r\n\x1b[33m[${tf(st.lang, 'Auto model: {old} failed ({reason}) - switching to {model}', { old: st.model, reason, model })}]\x1b[0m\r\n`);
+  try {
+    spawnPty(id, st.kind, st.cwd, true, cols, rows, st.lang, 'opencode', model);
+    if (win) win.webContents.send('pty:model', id, model);
+  } catch {
+    if (win) win.webContents.send('pty:exit', id, 1);
+  }
+}
+
+async function checkAutoSessions() {
+  if (autoChecking || !autoSessions.size) return;
+  autoChecking = true;
+  try {
+    for (const [id, st] of [...autoSessions]) {
+      if (!ptys.has(id)) { autoSessions.delete(id); continue; }
+      if (st.gaveUp || Date.now() - (lastPtyData.get(id) || 0) < AUTO_IDLE_MS) continue;
+      const health = assessModelHealth(readOpencodeMessages(st.cwd, st.since - 1000), st.model);
+      if (!health.failing) continue;
+      const reason = (health.reason || 'error').slice(0, 80);
+      autoBlocked[st.model] = Date.now() + AUTO_BLOCK_MS;
+      const next = await resolveAutoModel(false);
+      if (!ptys.has(id)) continue;
+      if (!next.model) {
+        st.gaveUp = true;
+        if (win) win.webContents.send('pty:data', id, `\r\n\x1b[33m[${tf(st.lang, 'Auto model: {old} failed ({reason}) and no other free model is available', { old: st.model, reason })}]\x1b[0m\r\n`);
+        continue;
+      }
+      switchAutoModel(id, st, next.model, reason);
+    }
+  } catch { /* best effort: never break the app because of the watcher */ } finally {
+    autoChecking = false;
+  }
+}
+setInterval(() => { checkAutoSessions(); }, AUTO_POLL_MS).unref();
 
 function onPath(cmd) {
   try { execFileSync('where', [cmd], { stdio: 'ignore', windowsHide: true }); return true; } catch { return false; }
@@ -859,6 +934,7 @@ ipcMain.on('pty:resize', (_e, id, cols, rows) => {
   if (p && cols > 0 && rows > 0) { try { p.resize(cols, rows); } catch { /* pty already closed */ } }
 });
 ipcMain.on('pty:kill', (_e, id) => {
+  autoSessions.delete(id);
   const p = ptys.get(id);
   stopWatch(id);
   if (p) { killedPtys.add(id); ptys.delete(id); try { p.kill(); } catch { /* already gone */ } }

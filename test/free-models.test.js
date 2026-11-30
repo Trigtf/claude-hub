@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { parseVerboseModels, rankFreeModels, pickFreeModel } = require('../free-models');
+const { parseVerboseModels, rankFreeModels, pickFreeModel, assessModelHealth } = require('../free-models');
 
 function entry(id, { input = 0, output = 0, context = 200000, toolcall = true, status = 'active', released = '2026-01-01' } = {}) {
   const body = {
@@ -58,4 +58,27 @@ test('blocked models are skipped until their block expires', () => {
 test('returns null when nothing is free', () => {
   assert.equal(pickFreeModel(parseVerboseModels(entry('opencode/paid', { input: 3, output: 3 }))), null);
   assert.equal(pickFreeModel(parseVerboseModels('')), null);
+});
+
+const msg = (error, over = {}) => ({ role: 'assistant', providerID: 'opencode', modelID: 'new-free', ...(error ? { error } : {}), ...over });
+const api = { name: 'APIError', data: { message: 'Rate limit exceeded' } };
+
+test('two consecutive errors from the model mean it is failing', () => {
+  const h = assessModelHealth([msg(api), msg(api)], 'opencode/new-free');
+  assert.equal(h.failing, true);
+  assert.equal(h.reason, 'APIError: Rate limit exceeded');
+});
+
+test('a single error, or an error followed by a good answer, is not failing', () => {
+  assert.equal(assessModelHealth([msg(api)], 'opencode/new-free').failing, false);
+  assert.equal(assessModelHealth([msg(api), msg(null), msg(api)], 'opencode/new-free').failing, false);
+});
+
+test('user aborts and other models are ignored', () => {
+  const abort = { name: 'MessageAbortedError', data: { message: 'Aborted' } };
+  assert.equal(assessModelHealth([msg(abort), msg(abort), msg(api)], 'opencode/new-free').failing, false);
+  assert.equal(assessModelHealth([msg(api), msg(abort), msg(api)], 'opencode/new-free').failing, true);
+  assert.equal(assessModelHealth([msg(api, { modelID: 'other' }), msg(api, { modelID: 'other' })], 'opencode/new-free').failing, false);
+  assert.equal(assessModelHealth([{ role: 'user' }, msg(api), { role: 'user' }, msg(api)], 'opencode/new-free').failing, true);
+  assert.equal(assessModelHealth([], 'opencode/new-free').failing, false);
 });

@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('hub', {
   kill: (id) => ipcRenderer.send('pty:kill', id),
   onData: (cb) => ipcRenderer.on('pty:data', (_e, id, data) => cb(id, data)),
   onExit: (cb) => ipcRenderer.on('pty:exit', (_e, id, code) => cb(id, code)),
+  onModel: (cb) => ipcRenderer.on('pty:model', (_e, id, model) => cb(id, model)),
   pathForFile: (file) => webUtils.getPathForFile(file),
   saveImage: (buffer, ext) => ipcRenderer.invoke('inbox:saveImage', buffer, ext),
   saveText: (text) => ipcRenderer.invoke('inbox:saveText', text),

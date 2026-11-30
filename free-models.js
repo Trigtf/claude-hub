@@ -53,4 +53,23 @@ function pickFreeModel(models, opts) {
   return ranked.length ? ranked[0].id : null;
 }
 
-module.exports = { parseVerboseModels, isFree, rankFreeModels, pickFreeModel };
+// Decides whether the model of a running session is failing, from the assistant messages opencode stored
+// (newest first, each { role, modelID, providerID, error? }). A model counts as failing after `need`
+// consecutive errors; a user abort is ignored, a healthy answer ends the streak, other models are skipped.
+function assessModelHealth(messages, modelId, need = 2) {
+  const [provider, ...rest] = String(modelId || '').split('/');
+  const name = rest.join('/');
+  let errors = 0;
+  let reason = '';
+  for (const m of messages || []) {
+    if (!m || m.role !== 'assistant' || m.providerID !== provider || m.modelID !== name) continue;
+    if (m.error && m.error.name === 'MessageAbortedError') continue;
+    if (!m.error) break;
+    errors += 1;
+    if (!reason) reason = [m.error.name, m.error.data && m.error.data.message].filter(Boolean).join(': ');
+    if (errors >= need) break;
+  }
+  return { failing: errors >= need, reason };
+}
+
+module.exports = { parseVerboseModels, isFree, rankFreeModels, pickFreeModel, assessModelHealth };
