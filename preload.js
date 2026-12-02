@@ -25,7 +25,6 @@ contextBridge.exposeInMainWorld('hub', {
   openExternal: (url) => ipcRenderer.invoke('url:open', url),
   revealFile: (p) => ipcRenderer.send('file:reveal', p),
   startDrag: (p) => ipcRenderer.send('file:drag', p),
-  terminalMenu: (opts) => ipcRenderer.invoke('terminal:menu', opts),
   outputMenu: (opts) => ipcRenderer.invoke('output:menu', opts),
   projectMenu: (projectPath, pinned, lang) => ipcRenderer.send('project:menu', { path: projectPath, pinned, lang }),
   groupMenu: (groupPath, lang) => ipcRenderer.send('group:menu', { path: groupPath, lang }),

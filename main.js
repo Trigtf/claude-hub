@@ -741,9 +741,6 @@ const EL_MAIN = {
   'Pin to top': 'Καρφίτσωμα (πάνω-πάνω)',
   'Open folder': 'Άνοιγμα φακέλου',
   'Copy path': 'Αντιγραφή διαδρομής',
-  'Copy': 'Αντιγραφή',
-  'Paste': 'Επικόλληση',
-  'Select command line': 'Επιλογή γραμμής εντολών',
   'Rename...': 'Μετονομασία...',
   'Reset order (recent first)': 'Επαναφορά σειράς (πρόσφατα πρώτα)',
   'No previous session - starting a new one': 'Δεν υπάρχει προηγούμενη συνεδρία - ξεκινάει νέα',
@@ -1023,17 +1020,6 @@ ipcMain.handle('file:save', async (e, p) => {
   try { fs.copyFileSync(p, res.filePath); } catch (err) { return { saved: null, error: err.message }; }
   return { saved: res.filePath };
 });
-
-// Terminal right-click menu: resolves with the chosen action, or null when it was dismissed.
-ipcMain.handle('terminal:menu', (e, { hasSelection, lang } = {}) => new Promise((resolve) => {
-  const menu = Menu.buildFromTemplate([
-    { label: tr(lang, 'Copy'), accelerator: 'Ctrl+C', registerAccelerator: false, enabled: Boolean(hasSelection), click: () => resolve('copy') },
-    { label: tr(lang, 'Paste'), accelerator: 'Ctrl+V', registerAccelerator: false, click: () => resolve('paste') },
-    { type: 'separator' },
-    { label: tr(lang, 'Select command line'), accelerator: 'Ctrl+A', registerAccelerator: false, click: () => resolve('select') },
-  ]);
-  menu.popup({ window: BrowserWindow.fromWebContents(e.sender), callback: () => setTimeout(() => resolve(null), 150) });
-}));
 
 ipcMain.handle('output:menu', (e, { hasSelection, hasText, lang } = {}) => new Promise((resolve) => {
   const menu = Menu.buildFromTemplate([

@@ -699,6 +699,12 @@ function createSession(project) {
   const fit = new FitAddon.FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new WebLinksAddon.WebLinksAddon((_ev, uri) => window.hub.openExternal(uri)));
+  // OSC 52: lets the agent copy its own text selection (mouse selection in its fullscreen UI) to the system clipboard.
+  // Reads are refused so program output can never pull the clipboard contents.
+  term.loadAddon(new ClipboardAddon.ClipboardAddon(undefined, {
+    readText: () => '',
+    writeText: (_selection, text) => { window.hub.writeClipboard(text); },
+  }));
   term.open(container);
 
   const s = { id, key: keyOf(project), project, el: container, term, fit, alive: false, started: false, typed: false, pendingPastes: [] };
@@ -816,14 +822,12 @@ function createSession(project) {
     zoomTerm(e.deltaY < 0 ? 1 : -1);
   }, { capture: true, passive: false });
 
-  container.addEventListener('contextmenu', async (e) => {
-    e.preventDefault();
-    const action = await window.hub.terminalMenu({ hasSelection: term.hasSelection(), lang: lang() });
-    if (action === 'copy') copySelection();
-    else if (action === 'paste') await pasteClipboard();
-    else if (action === 'select') selectInput();
-    if (action) term.focus();
-  });
+  // The terminal right-click menu is disabled: copy/paste go through Ctrl+C / Ctrl+V.
+  // The right button never reaches xterm, so it can't drop the selection or be forwarded to the agent.
+  for (const type of ['mousedown', 'mouseup', 'pointerdown', 'pointerup', 'auxclick']) {
+    container.addEventListener(type, (e) => { if (e.button === 2) e.stopImmediatePropagation(); }, true);
+  }
+  container.addEventListener('contextmenu', (e) => e.preventDefault());
 
   return s;
 }
