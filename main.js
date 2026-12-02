@@ -673,16 +673,29 @@ function buildProjects() {
     add(item.path, item.name || path.basename(item.path), { pinned: true, root: true });
   }
 
-  const scanRoots = [...(cfg.scan_roots || [])];
+  const explicitRoots = (cfg.scan_roots || []).filter((r) => typeof r === 'string');
+  const scanRoots = [...explicitRoots];
   if (cfg.new_projects_path) scanRoots.push(cfg.new_projects_path);
+  const explicitKeys = new Set(explicitRoots.map(normKey));
+  // A scan root the user added inside another root (e.g. CLOUD_REPO\EDO) is a group that lists every subfolder.
+  const isGroupRoot = (root) => explicitKeys.has(normKey(root))
+    && scanRoots.some((o) => normKey(o) !== normKey(root) && normKey(root).startsWith(normKey(o) + path.sep));
   for (const root of scanRoots) {
     let kids = [];
     try { kids = fs.readdirSync(root, { withFileTypes: true }); } catch { continue; }
+    const groupRoot = isGroupRoot(root);
+    if (groupRoot && hiddenGroups.has(normKey(root))) continue;
+    if (groupRoot) containers.add(normKey(root));
     for (const k of kids) {
       if (!k.isDirectory() || k.name.startsWith('.') || SKIP_DIRS.has(k.name.toLowerCase()) || isExcluded(k.name)) continue;
       const full = path.join(root, k.name);
       if (hidden.has(normKey(full)) || hiddenGroups.has(normKey(full))) continue;
+      if (isGroupRoot(full)) continue;
       const info = dirInfo(full);
+      if (groupRoot) {
+        add(full, k.name, { root: true, aiConfig: info.aiConfig, group: root });
+        continue;
+      }
       if (info.root || sessions.has(normKey(full))) {
         add(full, k.name, { root: true, aiConfig: info.aiConfig });
         continue;

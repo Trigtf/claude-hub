@@ -179,3 +179,19 @@ test('hideGroup hides the container projects and unhideAll restores them', async
   assert.deepEqual(await unhideAll(), { ok: true });
   assert.equal(list().some((p) => p.path === groupedDir), true);
 });
+
+test('a scan root nested inside another root lists every subfolder as a group', () => {
+  fs.mkdirSync(path.join(containerDir, 'plain-folder'), { recursive: true });
+  fs.writeFileSync(process.env.HUB_CONFIG, JSON.stringify({
+    new_projects_path: projectsDir,
+    scan_roots: [containerDir],
+  }, null, 2), 'utf8');
+  const items = list();
+  for (const name of ['real-project', 'plain-folder', 'not-a-project']) {
+    const item = items.find((p) => p.path === path.join(containerDir, name));
+    assert.ok(item, name);
+    assert.equal(item.group, containerDir);
+    assert.equal(item.groupName, 'EDO');
+  }
+  assert.equal(items.some((p) => p.path === containerDir), false);
+});
